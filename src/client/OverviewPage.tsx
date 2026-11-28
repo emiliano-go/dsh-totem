@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { KeyUsageData, KeyUsageMeter, KeyUsageResult, OverviewData, OverviewResult, OverviewSource } from './overview.ts'
+import type { AddKeyResult, KeyUsageData, KeyUsageMeter, KeyUsageResult, OverviewData, OverviewResult, OverviewSource } from './overview.ts'
 import { ApprovalsSection } from './ApprovalsSection.tsx'
 
 const SURFACE = 'color-mix(in oklab, currentColor 5%, transparent)'
@@ -15,6 +15,7 @@ export interface OverviewFace {
   load: (source?: OverviewSource) => Promise<OverviewResult>
   importHistory: () => Promise<OverviewResult>
   loadKeyUsage: () => Promise<KeyUsageResult>
+  addKey: (key: string) => Promise<AddKeyResult>
 }
 
 export type OverviewPageProps = PropsRuntime<'main'> & InjectFace<OverviewFace>
@@ -280,7 +281,38 @@ function KeyUsageCard({ card }: { card: KeyUsageData['keys'][number] }) {
   )
 }
 
-function KeyUsageSection({ result }: { result: KeyUsageResult | null }) {
+function KeyUsageSection({ result, onAdd, onRefresh }: {
+  result: KeyUsageResult | null
+  onAdd: (key: string) => Promise<AddKeyResult>
+  onRefresh: () => void
+}) {
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [messageTone, setMessageTone] = useState<'ok' | 'muted' | 'error'>('muted')
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault()
+    const key = value.trim()
+    if (key.length === 0) {
+      setMessage('Paste an OpenCode Go API key first.')
+      setMessageTone('error')
+      return
+    }
+    setBusy(true)
+    const next = await onAdd(key)
+    setBusy(false)
+    if (next.ok) {
+      setValue('')
+      setMessage(next.added ? `Added ${next.masked}.` : `${next.masked} is already configured.`)
+      setMessageTone(next.added ? 'ok' : 'muted')
+      return
+    }
+    const detail = next.reason === 'invalid' && next.message !== undefined ? next.message : next.reason
+    setMessage(`Could not add key: ${detail}`)
+    setMessageTone('error')
+  }
+
   return (
     <div style={{ ...CARD, padding: '18px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
@@ -289,9 +321,63 @@ function KeyUsageSection({ result }: { result: KeyUsageResult | null }) {
           <span style={{ ...MUTED, fontSize: 12 }}>OpenCode Go rotation keys</span>
         </div>
         {result?.ok === true
-          ? <span style={{ ...MUTED, fontSize: 11 }}>{result.data.keys.length} key{result.data.keys.length === 1 ? '' : 's'}</span>
+          ? (
+            <span style={{ ...MUTED, fontSize: 11 }}>
+              {result.data.keys.length} key{result.data.keys.length === 1 ? '' : 's'} configured
+            </span>
+          )
           : null}
       </div>
+      <form onSubmit={(event) => { void submit(event) }} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+        <input
+          aria-label="OpenCode Go API key"
+          autoComplete="off"
+          spellCheck={false}
+          type="password"
+          value={value}
+          onChange={event => { setValue(event.target.value) }}
+          placeholder="Paste oc_sk_…"
+          style={{
+            flex: '1 1 260px',
+            minWidth: 0,
+            border: '1px solid HAIRLINE',
+            borderRadius: 8,
+            background: 'transparent',
+            color: 'inherit',
+            padding: '9px 11px',
+            fontSize: 12,
+            fontFamily: 'ui-monospace, monospace',
+          }}
+        />
+        <button
+          type="submit"
+          disabled={busy}
+          style={{
+            ...CHIP,
+            color: 'inherit',
+            borderColor: 'HAIRLINE',
+            opacity: busy ? 0.6 : 1,
+            padding: '9px 14px',
+          }}
+        >
+          {busy ? 'Adding…' : 'Add key'}
+        </button>
+        <button type="button" style={CHIP} onClick={onRefresh}>Refresh keys</button>
+      </form>
+      {message === null
+        ? null
+        : (
+          <div
+            role="status"
+            style={{
+              fontSize: 11,
+              marginBottom: 12,
+              color: messageTone === 'error' ? '#f87171' : messageTone === 'ok' ? '#34d399' : 'MUTED_TEXT',
+            }}
+          >
+            {message}
+          </div>
+        )}
       {result === null
         ? <span style={MUTED}>Loading keys…</span>
         : result.ok === false
@@ -470,7 +556,11 @@ export function OverviewPage(props: OverviewPageProps) {
                 <Heatmap days={data.days} mode={mode} />
               </div>
 
-              <KeyUsageSection result={keyUsage} />
+              <KeyUsageSection
+                result={keyUsage}
+                onAdd={props.addKey}
+                onRefresh={() => { void refresh() }}
+              />
 
               {data.models.length > 0
                 ? (

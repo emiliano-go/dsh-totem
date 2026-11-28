@@ -162,6 +162,7 @@ export function apply(ctx: ClientContext): void {
       load: overview.load,
       importHistory: overview.importHistory,
       loadKeyUsage: overview.loadKeyUsage,
+      addKey: overview.addKey,
     }),
   }, OverviewPage)), 'dsh-totem: overview panel')
 

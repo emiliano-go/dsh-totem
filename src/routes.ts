@@ -10,7 +10,7 @@ import type { VerifyLane, VerifyStore } from './verify-lane.ts'
 import { ruleCatalog } from './verify-lane.ts'
 import { sendNotification } from './notify.ts'
 import type { OverviewService } from './overview.ts'
-import { readKeyUsage } from './key-usage.ts'
+import { addKey, readKeyUsage } from './key-usage.ts'
 import type { ConflictInbox } from './conflicts.ts'
 import type { RestartController } from './restart.ts'
 import type { UnreadStore } from './unread.ts'
@@ -176,6 +176,13 @@ const routes = {
     deps: AssistantDeps,
     context: RouteContext = {},
   ): Promise<unknown> {
+    if (path === '/totem/key-usage') {
+      const key = bodyValue.key
+      if (typeof key !== 'string' || key.trim().length === 0) {
+        throw Object.assign(new Error('key is required'), { status: 400 })
+      }
+      return addKey(key)
+    }
     if (path === '/totem/restart') {
       const delay = Number(bodyValue.delayMs ?? Number.NaN)
       return {

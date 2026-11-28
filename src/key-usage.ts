@@ -6,9 +6,9 @@
  * response: only a masked label and a stable hash are returned.
  */
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export type KeyUsageState = 'usable' | 'suspended' | 'revoked'
 
@@ -37,6 +37,12 @@ export interface KeyUsageSnapshot {
   provider: string
   generatedAt: string
   keys: KeyUsageCard[]
+}
+
+export interface AddKeyResult {
+  snapshot: KeyUsageSnapshot
+  added: boolean
+  masked: string
 }
 
 export interface KeyUsageOptions {
@@ -96,6 +102,79 @@ function poolAt(authPath: string, provider: string): AuthPool | undefined {
   return pool.type === 'api' ? pool : undefined
 }
 
+function authPathFor(options: KeyUsageOptions): string {
+  return options.authPath
+    ?? process.env.DSH_KEYS_AUTH
+    ?? join(homedir(), '.local', 'share', 'encoder', 'auth.json')
+}
+
+function providerFor(options: KeyUsageOptions): string {
+  return options.provider ?? process.env.DSH_KEYS_PROVIDER ?? 'opencode-go'
+}
+
+function validateKey(key: string): string {
+  const value = key.trim()
+  if (value.length < 8 || value.length > 512) {
+    throw new Error('API key must be between 8 and 512 characters')
+  }
+  if (/\s|[\u0000-\u001f\u007f]/u.test(value)) {
+    throw new Error('API key must not contain whitespace or control characters')
+  }
+  return value
+}
+
+/**
+ * Add one key to the provider's rotation pool.
+ *
+ * The key is written atomically with owner-only permissions and is never
+ * returned. Re-adding a key clears its suspended/revoked state, matching the
+ * `dsh-key-rotate add` command.
+ */
+export async function addKey(key: string, options: KeyUsageOptions = {}): Promise<AddKeyResult> {
+  const value = validateKey(key)
+  const authPath = authPathFor(options)
+  const provider = providerFor(options)
+  let all: Record<string, unknown> = {}
+  try {
+    all = JSON.parse(readFileSync(authPath, 'utf8')) as Record<string, unknown>
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const existing = all[provider]
+  if (existing !== undefined && (typeof existing !== 'object' || existing === null)) {
+    throw new Error(`provider "${provider}" is not an API pool`)
+  }
+  const entry = (existing ?? { type: 'api', key: '', keys: [] }) as AuthPool
+  if (entry.type !== undefined && entry.type !== 'api') {
+    throw new Error(`provider "${provider}" is not an API pool`)
+  }
+  entry.type = 'api'
+  const before = new Set([entry.key, ...(entry.keys ?? [])].filter((item): item is string => typeof item === 'string' && item.length > 0))
+  const added = !before.has(value)
+  entry.key = entry.key && entry.key.length > 0 ? entry.key : value
+  entry.keys = [...before, value]
+  const hash = hashKey(value)
+  if (Array.isArray(entry.revoked)) entry.revoked = entry.revoked.filter(item => item !== hash)
+  if (entry.suspended !== undefined && typeof entry.suspended === 'object') {
+    const suspended = { ...entry.suspended }
+    delete suspended[hash]
+    entry.suspended = suspended
+  }
+  all[provider] = entry
+
+  mkdirSync(dirname(authPath), { recursive: true, mode: 0o700 })
+  const temp = `${authPath}.tmp-${process.pid}-${Date.now()}`
+  writeFileSync(temp, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 })
+  chmodSync(temp, 0o600)
+  renameSync(temp, authPath)
+
+  return {
+    snapshot: await readKeyUsage({ ...options, authPath, provider }),
+    added,
+    masked: masked(value),
+  }
+}
+
 async function usageFor(
   key: string,
   options: Required<Pick<KeyUsageOptions, 'usageUrl' | 'timeoutMs' | 'now'>>,
@@ -116,10 +195,8 @@ async function usageFor(
 
 /** Return masked per-key meters from the configured encoder auth pool. */
 export async function readKeyUsage(options: KeyUsageOptions = {}): Promise<KeyUsageSnapshot> {
-  const provider = options.provider ?? process.env.DSH_KEYS_PROVIDER ?? 'opencode-go'
-  const authPath = options.authPath
-    ?? process.env.DSH_KEYS_AUTH
-    ?? join(homedir(), '.local', 'share', 'encoder', 'auth.json')
+  const provider = providerFor(options)
+  const authPath = authPathFor(options)
   const now = options.now ?? Date.now()
   const settings = {
     usageUrl: options.usageUrl ?? DEFAULT_USAGE_URL,

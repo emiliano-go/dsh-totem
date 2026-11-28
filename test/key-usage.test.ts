@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readKeyUsage } from '../src/key-usage.ts'
+import { addKey, readKeyUsage } from '../src/key-usage.ts'
 
 const NOW = Date.UTC(2026, 10, 26, 15, 0, 0)
 
@@ -84,6 +84,47 @@ describe('OpenCode key usage', () => {
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
+  })
+
+  test('adds a third key atomically and reports duplicates', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-key-add-'))
+    const authPath = join(home, 'auth.json')
+    const first = 'oc_sk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1111'
+    const second = 'oc_sk_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2222'
+    const third = 'oc_sk_cccccccccccccccccccccccccccccccccccc3333'
+    try {
+      writeFileSync(authPath, JSON.stringify({
+        'opencode-go': { type: 'api', key: first, keys: [first, second] },
+        opencode: { type: 'api', key: 'other', keys: ['other'] },
+      }))
+      const fetchImpl = (async () => new Response(JSON.stringify({
+        usage: {
+          rolling: { status: 'ok', percent: 1, resetsAt: null },
+          weekly: { status: 'ok', percent: 2, resetsAt: null },
+          monthly: { status: 'ok', percent: 3, resetsAt: null },
+        },
+      }), { status: 200 })) as unknown as typeof fetch
+
+      const added = await addKey(third, { authPath, fetchImpl, now: NOW })
+      expect(added.added).toBe(true)
+      expect(added.masked).toBe('oc_sk_cccc…3333')
+      expect(added.snapshot.keys).toHaveLength(3)
+      expect(JSON.stringify(added)).not.toContain(third)
+
+      const saved = JSON.parse(require('node:fs').readFileSync(authPath, 'utf8')) as Record<string, { keys?: string[] }>
+      expect(saved['opencode-go'].keys).toEqual([first, second, third])
+      expect(saved.opencode.keys).toEqual(['other'])
+
+      const duplicate = await addKey(third, { authPath, fetchImpl, now: NOW })
+      expect(duplicate.added).toBe(false)
+      expect(duplicate.snapshot.keys).toHaveLength(3)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('rejects an empty key', async () => {
+    await expect(addKey('   ', { authPath: join(tmpdir(), 'missing.json') })).rejects.toThrow('between 8 and 512')
   })
 })
 

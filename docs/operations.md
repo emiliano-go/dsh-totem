@@ -167,12 +167,14 @@ addresses. Watches fail closed by default.
 
 `GET /totem/overview` aggregates `~/.dsh/totem/usage.jsonl` and any imported
 history. `GET /totem/key-usage` returns masked OpenCode Go meters for every key
-in encoder's rotation pool. The page shows:
+in encoder's rotation pool; `POST /totem/key-usage` adds one key atomically.
+The page shows:
 
 - total and per-day tokens/cost;
 - session and source breakdowns;
 - an import action for historical usage;
-- per-key 5-hour, weekly, and monthly usage cards;
+- an add-key field with duplicate detection;
+- per-key 5-hour, weekly, and monthly usage cards, including already-added keys;
 - the release approvals block.
 
 The import writes `overview-import.json` and is safe to repeat.

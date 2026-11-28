@@ -73,6 +73,10 @@ export type KeyUsageResult =
   | { ok: true; data: KeyUsageData }
   | { ok: false; reason: 'unauthorized' | 'missing-route' | 'offline' | 'error'; status?: number }
 
+export type AddKeyResult =
+  | { ok: true; data: KeyUsageData; added: boolean; masked: string }
+  | { ok: false; reason: 'unauthorized' | 'missing-route' | 'offline' | 'error' | 'invalid'; status?: number; message?: string }
+
 interface OverviewConfig {
   apiToken?: string
 }
@@ -128,6 +132,34 @@ export class OverviewController {
         headers: { authorization: `Bearer ${token}` },
       })
       return await readKeyUsageResult(response)
+    } catch {
+      return { ok: false, reason: 'offline' }
+    }
+  }
+
+  addKey = async (key: string): Promise<AddKeyResult> => {
+    const token = this.token()
+    if (token.length === 0) return { ok: false, reason: 'unauthorized' }
+    try {
+      const response = await fetch('/totem/key-usage', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ key }),
+      })
+      if (response.status === 400) {
+        const error = await response.json().catch(() => ({})) as { error?: unknown; message?: unknown }
+        return {
+          ok: false,
+          reason: 'invalid',
+          status: 400,
+          message: typeof error.message === 'string' ? error.message : typeof error.error === 'string' ? error.error : 'invalid key',
+        }
+      }
+      if (response.status === 401 || response.status === 403) return { ok: false, reason: 'unauthorized', status: response.status }
+      if (response.status === 404) return { ok: false, reason: 'missing-route', status: 404 }
+      if (!response.ok) return { ok: false, reason: 'error', status: response.status }
+      const body = await response.json() as { snapshot: KeyUsageData; added: boolean; masked: string }
+      return { ok: true, data: body.snapshot, added: body.added, masked: body.masked }
     } catch {
       return { ok: false, reason: 'offline' }
     }

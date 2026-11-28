@@ -715,6 +715,7 @@ from the session log:
 - average tokens/day, prompts/day, tokens/prompt, and tokens/session;
 - a GitHub-style 53-week activity heatmap (daily or cumulative);
 - horizontal usage cards for each OpenCode Go key in the rotation pool;
+- an add-key field that writes to encoder's rotation pool and immediately refreshes the cards;
 - top models by token share.
 
 Usage is recorded from live `assistant/message` events and backfilled on first
@@ -733,7 +734,8 @@ The **Usage** cards below the activity graph read
 `https://opencode.ai/inference/go/v1/usage` for every key in
 `~/.local/share/encoder/auth.json`. Each card shows the 5-hour, weekly, and
 monthly meters, the key state, and reset times; keys are masked and never sent
-to the browser.
+to the browser. The add field posts to `/totem/key-usage`; a duplicate reports
+that the key is already configured, and a new key appears immediately.
 
 The approvals block is the release tracker at
 [emiliano-go/github-release-tracker](https://github.com/emiliano-go/github-release-tracker):
