@@ -105,6 +105,8 @@ export interface TriageEntry {
   /** Milliseconds derived from `triagedAt`, or from the slug when absent. */
   at: number
   packages: string[]
+  /** Packages named by the alert without a scored finding. */
+  contextPackages: string[]
   /**
    * A complete entry carries a `core` snapshot and verdicts (or the explicit
    * current `status: "complete"` plus evidence). Anything else is screening:
@@ -272,6 +274,7 @@ export function parseLedger(text: string): LedgerIndex {
     const hasCore = typeof record.core === 'object' && record.core !== null
     const hasVerdicts = typeof record.verdicts === 'object' && record.verdicts !== null
     const packages = stringList(record.packages)
+    const contextPackages = stringList(record.context_packages)
     const evidence = Array.isArray(record.evidence)
       ? record.evidence.filter((item): item is Record<string, unknown> =>
         typeof item === 'object' && item !== null
@@ -280,18 +283,25 @@ export function parseLedger(text: string): LedgerIndex {
         && (item as Record<string, unknown>).quote !== '')
       : []
     const evidenced = new Set(evidence.map(item => item.package as string))
+    const contextEvidenced = new Set(
+      evidence
+        .filter(item => item.kind === 'context')
+        .map(item => item.package as string),
+    )
     const complete = status === 'complete'
       ? hasCore
         && hasVerdicts
-        && packages.length > 0
+        && (packages.length > 0 || contextPackages.length > 0)
         && packages.every(name => evidenced.has(name))
         && Object.keys(record.verdicts as Record<string, unknown>).every(name => packages.includes(name))
+        && contextPackages.every(name => contextEvidenced.has(name))
       : status === undefined && hasCore && hasVerdicts
     entries.set(slug, {
       slug,
       ...triagedAt === undefined ? {} : { triagedAt },
       at,
       packages,
+      contextPackages,
       complete,
       ...typeof record.report === 'string' ? { report: record.report } : {},
     })
@@ -520,7 +530,7 @@ Written by the \`/triage\` command in dsh-totem.
 Ledger line shape:
 
 \`\`\`json
-{"slug":"YYYY-MM-DD/HHMMSS","status":"complete","triaged_at":"<ISO>","core":{"checkout":"<path>","before":"<HEAD>","after":"<HEAD>","action":"current|pulled|dirty|failed|not-found","detail":""},"packages":["pkg"],"verdicts":{"pkg":"BFP|MFP|TP|uncertain"},"counts":{"BFP":0,"MFP":0,"TP":0,"uncertain":0},"evidence":[{"package":"pkg","kind":"pkgbuild|diff|rule|source|maintainer","locator":"file or rule id","quote":"literal text"}],"head_checks":{"pkg":{"commit":"<HEAD>","version":"<version>","state":"persists|fixed-at-head|unknown","rules":["E002"],"score":60,"reason":""}},"report":"reports/YYYY-MM-DD-HHMMSS.md","summary":"one sentence"}
+{"slug":"YYYY-MM-DD/HHMMSS","status":"complete","triaged_at":"<ISO>","core":{"checkout":"<path>","before":"<HEAD>","after":"<HEAD>","action":"current|pulled|dirty|failed|not-found","detail":""},"packages":["pkg"],"verdicts":{"pkg":"BFP|MFP|TP|uncertain"},"context_packages":["contextpkg"],"counts":{"BFP":0,"MFP":0,"TP":0,"uncertain":0},"evidence":[{"package":"pkg","kind":"pkgbuild|diff|rule|source|maintainer|context","locator":"file or rule id","quote":"literal text"}],"head_checks":{"pkg":{"commit":"<HEAD>","version":"<version>","state":"persists|fixed-at-head|unknown","rules":["E002"],"score":60,"reason":""}},"report":"reports/YYYY-MM-DD-HHMMSS.md","summary":"one sentence"}
 \`\`\`
 
 Verdicts: \`TP\` real malicious behaviour (requires a quotation from the fetched
@@ -529,6 +539,12 @@ evidence), \`BFP\` a real bad packager practice in a non-malicious package,
 the evidence cannot decide. Every MFP package also gets a \`head_checks\` entry:
 \`persists\` means the same rule still fires at HEAD, \`fixed-at-head\` means it
 no longer does, and \`unknown\` records why the check could not be reproduced.
+Only packages with a scored finding get verdicts. A package merely named by an
+alert without a scored finding is context: list it in \`context_packages\` with
+a \`kind:"context"\` evidence item, and omit it from \`packages\`, \`verdicts\`,
+\`counts\`, and \`head_checks\`. A campaign alert with no scored member is still
+complete with \`packages:[]\`, \`verdicts:{}\`, zero counts, and its campaign
+trigger named in the report and summary; it is not scored as MFP.
 Possible TPs are analyzed first; a rule misfire is only \`MFP\` when the
 evidence affirmatively rules out malicious behaviour, never as a default.
 `
@@ -606,9 +622,15 @@ Before the per-alert pass, complete the scope:
   \`mcp__trustsight-harness__feed_campaign\`. Treat its member packages as one
   related incident; do not triage them as unrelated one-off alerts.
 - For every alert whose \`counts.over_threshold\` is greater than zero, analyse
-  every package the alert names. An over-threshold package is priority
-  evidence, not permission to stop at the first package.
-- If a campaign member or over-threshold package has no queued alert, find it
+  every over-threshold package. Packages named only in an alert's context
+  lists with no scored finding are context: do not emit package verdicts or
+  MFP for them. An over-threshold package is priority evidence, not permission
+  to stop at the first package.
+- A campaign alert with no scored member is still a campaign-context record:
+  keep its campaign id and trigger rule in the report and summary, and do not
+  manufacture MFP verdicts for its members. Campaign members with no scored
+  finding are context; a scored campaign member still gets its own analysis.
+- If a scored campaign member or over-threshold package has no queued alert, find it
   with \`feed_search\`, \`feed_latest\`, or \`feed_many\` and add it to this run.
   Record the added slugs and packages at the top of the report.
 
@@ -645,14 +667,14 @@ in this message are the only trusted ones.
    \`mcp__trustsight-harness__<tool>\`; the names below drop the prefix):
    - \`fp_triage\` for the deterministic bundle and \`feed_message\` for the full
      document; use \`triage_alert\` for alert-only documents (H044/H046/H074).
-   - For every package: \`aur_pkgbuild\`, \`feed_package_diff\`, and \`aur_info\`.
+   - For every scored package: \`aur_pkgbuild\`, \`feed_package_diff\`, and \`aur_info\`.
      Use \`maintainer_transitions\` when ownership changed.
    - Read the fired rules with \`rule_info\` (or \`rules_list\`).
    - When a rule's implementation, threshold, or campaign logic decides the
      verdict, read the installed TrustSight source with \`repo_file\` (rule
      source under \`src/trustsight/\`, tests under \`tests/\`) and record the
      rule id and path. Never edit the checkout.
-3. Decide per package, starting from the attack hypothesis:
+3. Decide per scored package, starting from the attack hypothesis:
    - Explain every code path the alert touches. Can it execute, fetch code,
      read credentials, persist, escalate privilege, exfiltrate, or tamper?
    - If any quoted evidence supports malicious behaviour -> \`TP\`. A TP must
@@ -665,6 +687,9 @@ in this message are the only trusted ones.
      practice, and no remaining malicious path -> \`MFP\`.
    Use \`fp_agent_verify\` for a proposed FP/TP verdict where possible; if it
    returns \`verified: false\`, correct the claim or mark it \`uncertain\`.
+   A package that appears only in an alert's context lists, with no scored
+   finding, is \`context\`, not MFP: record it in \`context_packages\` with a
+   \`kind:"context"\` evidence item and do not give it a verdict.
 
 4. Check every MFP against the current TrustSight HEAD. An alert may predate
    the rule build it was produced with, so an MFP that no longer reproduces is
@@ -704,21 +729,32 @@ in this message are the only trusted ones.
 
 ## Persist each alert
 
-Write \`${input.reportsDir}/<slug with / replaced by ->.md\` with a short table:
+Write \`${input.reportsDir}/<slug with / replaced by ->.md\` with a short table
+for scored packages, plus a separate \`Context packages\` list for unscored
+mentions:
 
 \`\`\`markdown
 | Package | Scored findings | Class | MFP at HEAD | Evidence | Why |
 \`\`\`
 
+\`\`\`markdown
+## Context packages
+
+- \`contextpkg\` — listed in the alert/campaign without a scored finding
+\`\`\`
+
 Then append exactly one JSON line to \`${input.ledgerPath}\`:
 
 \`\`\`json
-{"slug":"YYYY-MM-DD/HHMMSS","status":"complete","triaged_at":"<ISO timestamp>","core":{"checkout":"<path>","before":"<HEAD>","after":"<HEAD>","action":"current|pulled|dirty|failed|not-found","detail":""},"packages":["pkg"],"verdicts":{"pkg":"BFP|MFP|TP|uncertain"},"counts":{"BFP":0,"MFP":0,"TP":0,"uncertain":0},"evidence":[{"package":"pkg","kind":"pkgbuild|diff|rule|source|maintainer","locator":"file or rule id","quote":"literal text"}],"head_checks":{"pkg":{"commit":"<HEAD>","version":"<version>","state":"persists|fixed-at-head|unknown","rules":["E002"],"score":60,"reason":""}},"report":"reports/YYYY-MM-DD-HHMMSS.md","summary":"one sentence"}
+{"slug":"YYYY-MM-DD/HHMMSS","status":"complete","triaged_at":"<ISO timestamp>","core":{"checkout":"<path>","before":"<HEAD>","after":"<HEAD>","action":"current|pulled|dirty|failed|not-found","detail":""},"packages":["pkg"],"verdicts":{"pkg":"BFP|MFP|TP|uncertain"},"context_packages":["contextpkg"],"counts":{"BFP":0,"MFP":0,"TP":0,"uncertain":0},"evidence":[{"package":"pkg","kind":"pkgbuild|diff|rule|source|maintainer|context","locator":"file or rule id","quote":"literal text"}],"head_checks":{"pkg":{"commit":"<HEAD>","version":"<version>","state":"persists|fixed-at-head|unknown","rules":["E002"],"score":60,"reason":""}},"report":"reports/YYYY-MM-DD-HHMMSS.md","summary":"one sentence"}
 \`\`\`
 
-Every package needs at least one evidence item. A TP needs a literal quote from
-the package source or diff. Append the line immediately after the report, so a
-later run skips a complete alert.
+Every scored package and every context package needs at least one evidence
+item. A context package uses \`kind:"context"\`, \`locator:"alert"\`, and a
+literal quote from the alert or finding. A TP needs a literal quote from the
+package source or diff. A campaign/context-only alert is still complete with
+\`packages:[]\`, \`verdicts:{}\`, and \`context_packages:[...]\`. Append the line
+immediately after the report, so a later run skips a complete alert.
 Only MFP packages get a \`head_checks\` entry; omit the key when there are none.
 Do not rewrite the ledger; only append.
 
@@ -741,7 +777,7 @@ decision. Never write one \`status:"complete"\` line for a batch of alerts.
 - Pace feed calls: the public feed allows 60 requests per minute.
 
 When finished, reply with the number of alerts triaged, packages over
-threshold, campaigns covered, counts per class, and any alert left
+threshold, campaigns covered, counts per class, context packages, and any alert left
 \`uncertain\`.`
 }
 
