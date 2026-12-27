@@ -73,11 +73,14 @@ describe('triage ledger', () => {
       '{"slug":"2026-11-15/110000","status":"screened","verdicts":{"a":"MFP"}}',
       '{"slug":"2026-11-15/113000","status":"complete","core":{},"packages":["a","b"],"verdicts":{"a":"BFP"},"evidence":[{"package":"a","quote":"pkgver=1"}]}',
       '{"slug":"2026-11-15/120000","core":{},"verdicts":{"a":"MFP"}}',
+      '{"slug":"2026-11-15/130000","status":"complete","core":{},"packages":[],"verdicts":{},"context_packages":["ctx"],"evidence":[{"package":"ctx","kind":"context","locator":"alert","quote":"listed in the alert without a scored finding"}]}',
     ].join('\n'))
     expect(ledger.entries.get('2026-11-15/100000')?.complete).toBe(true)
     expect(ledger.entries.get('2026-11-15/110000')?.complete).toBe(false)
     expect(ledger.entries.get('2026-11-15/113000')?.complete).toBe(false)
     expect(ledger.entries.get('2026-11-15/120000')?.complete).toBe(true)
+    expect(ledger.entries.get('2026-11-15/130000')?.complete).toBe(true)
+    expect(ledger.entries.get('2026-11-15/130000')?.contextPackages).toEqual(['ctx'])
   })
 
   test('falls back to the slug time when triaged_at is absent', () => {
@@ -226,7 +229,10 @@ describe('triage preparation', () => {
       expect(result.prompt).toContain('repo_file')
       expect(result.prompt).toContain('"status":"complete"')
       expect(result.prompt).toContain('"status":"screened"')
-      expect(result.prompt).toContain('Every package needs at least one evidence item')
+      expect(result.prompt).toContain('Every scored package and every context package needs at least one evidence')
+      expect(result.prompt).toContain('context_packages')
+      expect(result.prompt).toContain('Context packages')
+      expect(result.prompt).toContain('campaign-context record')
 
       const files = await readFile(join(dir, 'README.md'), 'utf8')
       expect(files).toContain('ledger.jsonl')
